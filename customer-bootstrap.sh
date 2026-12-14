@@ -333,7 +333,8 @@ try:
     elif operation == "edge-recovery-capture":
         if preflight not in ("true", "false"):
             raise ValueError("Invalid capture preflight flag")
-        recovery.coordinated_capture(root, upgrade, Path(age_identity), environment, preflight == "true")
+        recovery.coordinated_capture(root, upgrade, Path(age_identity), environment, preflight == "true",
+                                     observer_policy=incoming.get("RC3_RECOVERY_OBSERVERS", ""))
     else:
         raise ValueError("Invalid recovery operation")
 except Exception as exc:

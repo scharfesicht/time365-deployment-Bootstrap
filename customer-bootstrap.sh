@@ -31,6 +31,7 @@ Usage:
     [--github-token-file /root/time365/github-readonly.token]
     [--secrets-file /root/time365/CUSTOMER/secrets.env] [--interactive]
     [--mode check-tls|reload-tls|rollback-check|rollback|import-tls|rollback-tls]
+    [--mode edge-recovery-plan] (read-only installed-state discovery)
     [--pfx /absolute/path/customer.pfx] [--activate] (import-tls only)
 
 Auth:
@@ -77,7 +78,7 @@ done
 # verified customer profile contract, including guarded rollback.
 RC3_SPECIAL_MODE="$MODE"
 case "$MODE" in
-    check-tls|reload-tls|rollback-check|rollback|import-tls|rollback-tls) MODE=verify ;;
+    check-tls|reload-tls|rollback-check|rollback|import-tls|rollback-tls|edge-recovery-plan) MODE=verify ;;
 esac
 # TIME365_RC3_TLS_IMPORT_V1
 if [[ "$RC3_SPECIAL_MODE" == import-tls ]]; then
@@ -292,6 +293,45 @@ if [[ "$TLS_SOURCE" == server ]]; then
     command -v openssl >/dev/null 2>&1 || die 'OpenSSL required for server-managed TLS'
     # Import validates the PFX first; old PEM files may be expired or absent.
     if [[ "${RC3_SPECIAL_MODE:-}" != import-tls && "${RC3_SPECIAL_MODE:-}" != rollback-tls ]]; then validate_external_tls; fi
+fi
+
+# RC3_GENERIC_EDGE_RECOVERY_PLAN_V1
+# Reuse the verified private installer, selected customer profile and existing
+# bootstrap authentication. No persistent checkout or customer-specific path.
+if [[ "$RC3_SPECIAL_MODE" == edge-recovery-plan ]]; then
+    [[ "$RC3_DEPLOYMENT_DRIVER" == standard-compose ]] \
+        || die 'Edge recovery plan requires the standard Compose profile driver'
+    [[ -f "$INSTALLER/scripts/rc3-edge-recovery.py" && ! -L "$INSTALLER/scripts/rc3-edge-recovery.py" ]] \
+        || die 'Shared installer lacks the Edge recovery helper'
+    python3 - "$INSTALLER" "$PROFILE" <<'RC3_EDGE_PLAN_PY'
+import importlib.util
+from pathlib import Path
+import sys
+
+try:
+    installer, profile_path = map(Path, sys.argv[1:])
+    spec = importlib.util.spec_from_file_location('rc3_edge_recovery', installer / 'scripts/rc3-edge-recovery.py')
+    recovery = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(recovery)
+    upgrade = recovery.load_upgrade()
+    incoming = upgrade.read_env(profile_path)
+    name = incoming.get('DEPLOYMENT_NAME', '')
+    if not upgrade.NAME.fullmatch(name):
+        raise ValueError('Invalid deployment name')
+    root = upgrade.ROOT_BASE / name
+    if incoming.get('INSTALL_ROOT', str(root)) != str(root):
+        raise ValueError('Nonstandard install root refused')
+    recovery.safe_directory(root, True)
+    installed = upgrade.read_env(root / 'profile.env', installed=True)
+    for key in ('CUSTOMER_ID', 'DEPLOYMENT_NAME'):
+        if not incoming.get(key) or incoming[key] != installed.get(key):
+            raise ValueError('Deployment identity mismatch')
+    recovery.report(recovery.discover(root, upgrade))
+except Exception as exc:
+    print('EDGE RECOVERY PLAN REFUSED: ' + (str(exc) if type(exc) is ValueError or type(exc).__name__ in ('Refused', 'EdgeRefused') else type(exc).__name__), file=sys.stderr)
+    sys.exit(1)
+RC3_EDGE_PLAN_PY
+    exit $?
 fi
 
 # TIME365_RC3_OPERATOR_DISPATCH_V1

@@ -326,7 +326,7 @@ try:
     for key in ('CUSTOMER_ID', 'DEPLOYMENT_NAME'):
         if not incoming.get(key) or incoming[key] != installed.get(key):
             raise ValueError('Deployment identity mismatch')
-    recovery.report(recovery.discover(root, upgrade))
+    recovery.report(recovery.discover(root, upgrade, plan_only=True))
 except Exception as exc:
     print('EDGE RECOVERY PLAN REFUSED: ' + (str(exc) if type(exc) is ValueError or type(exc).__name__ in ('Refused', 'EdgeRefused') else type(exc).__name__), file=sys.stderr)
     sys.exit(1)

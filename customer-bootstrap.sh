@@ -32,6 +32,7 @@ Usage:
     [--secrets-file /root/time365/CUSTOMER/secrets.env] [--interactive]
     [--mode check-tls|reload-tls|rollback-check|rollback|import-tls|rollback-tls]
     [--mode edge-recovery-plan] (read-only installed-state discovery)
+    [--mode edge-recovery-capture] [--preflight-only] (DEV only; capture stops/resumes managed services)
     [--pfx /absolute/path/customer.pfx] [--activate] (import-tls only)
 
 Auth:
@@ -78,7 +79,7 @@ done
 # verified customer profile contract, including guarded rollback.
 RC3_SPECIAL_MODE="$MODE"
 case "$MODE" in
-    check-tls|reload-tls|rollback-check|rollback|import-tls|rollback-tls|edge-recovery-plan) MODE=verify ;;
+    check-tls|reload-tls|rollback-check|rollback|import-tls|rollback-tls|edge-recovery-plan|edge-recovery-capture) MODE=verify ;;
 esac
 # TIME365_RC3_TLS_IMPORT_V1
 if [[ "$RC3_SPECIAL_MODE" == import-tls ]]; then
@@ -298,18 +299,19 @@ fi
 # RC3_GENERIC_EDGE_RECOVERY_PLAN_V1
 # Reuse the verified private installer, selected customer profile and existing
 # bootstrap authentication. No persistent checkout or customer-specific path.
-if [[ "$RC3_SPECIAL_MODE" == edge-recovery-plan ]]; then
+if [[ "$RC3_SPECIAL_MODE" == edge-recovery-plan || "$RC3_SPECIAL_MODE" == edge-recovery-capture ]]; then
     [[ "$RC3_DEPLOYMENT_DRIVER" == standard-compose ]] \
         || die 'Edge recovery plan requires the standard Compose profile driver'
     [[ -f "$INSTALLER/scripts/rc3-edge-recovery.py" && ! -L "$INSTALLER/scripts/rc3-edge-recovery.py" ]] \
         || die 'Shared installer lacks the Edge recovery helper'
-    python3 - "$INSTALLER" "$PROFILE" <<'RC3_EDGE_PLAN_PY'
+    python3 - "$INSTALLER" "$PROFILE" "$RC3_SPECIAL_MODE" "$ENVIRONMENT" "$AGE_IDENTITY" "$PREFLIGHT_ONLY" <<'RC3_EDGE_PLAN_PY'
 import importlib.util
 from pathlib import Path
 import sys
 
 try:
-    installer, profile_path = map(Path, sys.argv[1:])
+    installer, profile_path = map(Path, sys.argv[1:3])
+    operation, environment, age_identity, preflight = sys.argv[3:]
     spec = importlib.util.spec_from_file_location('rc3_edge_recovery', installer / 'scripts/rc3-edge-recovery.py')
     recovery = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(recovery)
@@ -326,7 +328,14 @@ try:
     for key in ('CUSTOMER_ID', 'DEPLOYMENT_NAME'):
         if not incoming.get(key) or incoming[key] != installed.get(key):
             raise ValueError('Deployment identity mismatch')
-    recovery.report(recovery.discover(root, upgrade, plan_only=True))
+    if operation == "edge-recovery-plan":
+        recovery.report(recovery.discover(root, upgrade, plan_only=True))
+    elif operation == "edge-recovery-capture":
+        if preflight not in ("true", "false"):
+            raise ValueError("Invalid capture preflight flag")
+        recovery.coordinated_capture(root, upgrade, Path(age_identity), environment, preflight == "true")
+    else:
+        raise ValueError("Invalid recovery operation")
 except Exception as exc:
     print('EDGE RECOVERY PLAN REFUSED: ' + (str(exc) if type(exc) is ValueError or type(exc).__name__ in ('Refused', 'EdgeRefused') else type(exc).__name__), file=sys.stderr)
     sys.exit(1)
